@@ -70,6 +70,8 @@ export function createApp(config) {
     return {
       stubCalls: workflow.stubCalls,
       contractDemo: config.contractDemo,
+      models: workflow.models,
+      activity: session?.activity ?? null,
       task: session ? workflow.snapshot(session) : null,
     };
   }

@@ -63,6 +63,7 @@ button:disabled { opacity: .58; cursor: default; }
 .secondary:hover:not(:disabled) { background: #f6faf5; }
 
 .routes > h2 { font-size: 1rem; margin: 4px 0 12px; }
+.router-model { color: var(--muted); font-size: .83rem; margin: -4px 0 12px; overflow-wrap: anywhere; }
 .route { background: #fff; border: 1px solid var(--line); border-radius: 18px; padding: 16px; margin-bottom: 12px; }
 .route-tag { display: flex; align-items: center; gap: 7px; color: var(--accent); font-size: .78rem; font-weight: 650; margin-bottom: 10px; }
 .route-tag span { width: 8px; height: 8px; border-radius: 50%; background: #337b51; }
@@ -98,6 +99,9 @@ button:disabled { opacity: .58; cursor: default; }
 .trace li { margin: 6px 0; }
 .trace li p { margin: 2px 0; }
 .trace code { overflow-wrap: anywhere; }
+.model-calls { list-style: none; margin: 7px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 5px; }
+.model-calls li { display: grid; padding: 4px 7px; border: 1px solid var(--line); border-radius: 7px; background: #fff; font-size: .75rem; color: var(--muted); overflow-wrap: anywhere; }
+.model-calls strong { color: var(--accent); }
 .message-source a { color: var(--accent); text-underline-offset: 2px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 

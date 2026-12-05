@@ -66,23 +66,24 @@
 
       <aside class="routes" aria-labelledby="routes-heading">
         <h2 id="routes-heading">Исполнители</h2>
+        <p class="router-model">Маршрутизатор · <span data-model-for="router">Локальная модель</span></p>
         <article class="route">
           <div class="route-tag"><span aria-hidden="true"></span>Открытый источник</div>
           <h3>Общий консультант</h3>
           <p>Общие условия абонемента</p>
-          <div class="route-model">Внешняя модель через API</div>
+          <div class="route-model" data-model-for="public">Внешняя модель через API</div>
         </article>
         <article class="route route-private">
           <div class="route-tag"><span aria-hidden="true"></span>Закрытый источник</div>
           <h3>Специалист по договору</h3>
           <p>Выбирает договор и дополнение. Проверяет условия по согласию.</p>
-          <div class="route-model">Локальная заглушка</div>
+          <div class="route-model" data-model-for="contract">Локальная модель</div>
         </article>
         <article class="route">
           <div class="route-tag"><span aria-hidden="true"></span>По итогу проверки</div>
           <h3>Помощник по обращению</h3>
           <p>Готовит черновик, если консультации включены.</p>
-          <div class="route-model">Локальный шаблон</div>
+          <div class="route-model" data-model-for="appeal">Локальная модель</div>
         </article>
       </aside>
     </main>

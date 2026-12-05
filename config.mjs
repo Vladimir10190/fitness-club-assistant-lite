@@ -71,9 +71,19 @@ export function readConfig(env = process.env) {
     PUBLIC_API_URL: env.OPENAI_BASE_URL ? completionsUrl(env.OPENAI_BASE_URL) : env.PUBLIC_API_URL,
     PUBLIC_API_TOKEN: env.OPENAI_API_KEY ?? env.PUBLIC_API_TOKEN,
   };
+  const privateApi = env.PRIVATE_API_ENABLED === 'false' ? null : apiConfig(env, 'PRIVATE_API', {
+    url: 'http://127.0.0.1:11434/v1/chat/completions',
+    model: 'qwen3:4b',
+    timeout: 120000,
+    options: { temperature: 0, reasoning_effort: 'none', max_tokens: 550 },
+  });
+  if (privateApi && !['127.0.0.1', '[::1]', 'localhost'].includes(privateApi.url.hostname)) {
+    throw new Error('PRIVATE_API_URL должен указывать на локальный адрес Ollama.');
+  }
   return {
     port: positiveInteger(env.PORT ?? 3000, 'PORT', 65535),
     contractDemo: env.CONTRACT_DEMO_ENABLED === 'true',
+    private: privateApi,
     router: apiConfig(env, 'ROUTER_API', {
       url: 'http://127.0.0.1:11434/v1/chat/completions',
       model: 'gemma3:4b',

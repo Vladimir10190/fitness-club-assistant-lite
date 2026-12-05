@@ -3,9 +3,10 @@ import { performance } from 'node:perf_hooks';
 import { sources } from './config.mjs';
 
 export class AppError extends Error {
-  constructor(status, message) {
+  constructor(status, message, kind) {
     super(message);
     this.status = status;
+    this.kind = kind;
   }
 }
 
@@ -20,7 +21,7 @@ function tokenUsage(usage) {
   };
 }
 
-async function complete(api, messages, unavailableMessage) {
+export async function complete(api, messages, unavailableMessage) {
   const headers = { 'Content-Type': 'application/json' };
   if (api.token) headers.Authorization = `Bearer ${api.token}`;
   const started = performance.now();
@@ -34,20 +35,21 @@ async function complete(api, messages, unavailableMessage) {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new AppError(502, `${unavailableMessage} (HTTP ${response.status}).`);
+      throw new AppError(502, `${unavailableMessage} (HTTP ${response.status}).`, 'http');
     }
     const result = await response.json();
     const content = result?.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim()) {
-      throw new AppError(502, `${unavailableMessage}. Модель вернула пустой ответ.`);
+      throw new AppError(502, `${unavailableMessage}. Модель вернула пустой ответ.`, 'empty');
     }
     return { content: content.trim(), elapsedMs: Math.round(performance.now() - started), usage: tokenUsage(result.usage) };
   } catch (error) {
     if (error instanceof AppError) throw error;
-    const message = error.name === 'TimeoutError'
+    const timeout = error.name === 'TimeoutError';
+    const message = timeout
       ? `${unavailableMessage}. Истекло время ожидания.`
       : `${unavailableMessage}. Проверьте настройки API и доступность модели.`;
-    throw new AppError(502, message);
+    throw new AppError(502, message, timeout ? 'timeout' : 'network');
   }
 }
 

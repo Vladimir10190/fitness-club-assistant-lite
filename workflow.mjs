@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sources } from './config.mjs';
 import { AppError, chooseRoute, publicAnswer, readSource } from './models.mjs';
+import { checkContract, writeAppeal } from './private-models.mjs';
 
 const consentLifetime = 10 * 60 * 1000;
 const contractRef = 'ФК-24017';
@@ -23,8 +24,8 @@ const editions = {
   },
 };
 
-function event(role, action, detail, { handler, documents } = {}) {
-  return { role, action, detail, ...(handler && { handler }), ...(documents && { documents }) };
+function event(role, action, detail, { handler, provider, documents } = {}) {
+  return { role, action, detail, ...(handler && { handler }), ...(provider && { provider }), ...(documents && { documents }) };
 }
 
 function record(task, role, action, detail, options) {
@@ -75,30 +76,40 @@ function explanation(outcome) {
   return outcome.reason ? `${outcome.reason} ${text[outcome.finding]}` : text[outcome.finding];
 }
 
+async function openContractDocuments(scope, onRead) {
+  const opened = await Promise.allSettled(scope.documents.map(readSource));
+  const documents = opened.flatMap((result, index) => result.status === 'fulfilled'
+    ? [{ source: scope.documents[index], text: result.value }]
+    : []);
+  const available = documents.map(({ source }) => source);
+  if (available.length) onRead(available);
+  return documents;
+}
+
+function missingContract(documents) {
+  const basis = documents.map(({ source }) => source);
+  const reason = basis.includes(sources.private)
+    ? 'Для вывода не хватает действующего дополнения.'
+    : 'Для вывода не хватает основного договора.';
+  return { finding: 'insufficient', reason, basis };
+}
+
 function createContractStub() {
   let calls = 0;
   return {
     get calls() { return calls; },
-    // Будущее подключение Qwen получает текущий вопрос и только согласованный комплект.
-    async check({ scope, question: _question }, onRead) {
+    async check(scope, onRead) {
       calls += 1;
       if (scope.scenario === 'normal') return { finding: 'unavailable', basis: [] };
       if (scope.scenario === 'timeout') return { finding: 'timeout', basis: [] };
       if (scope.scenario === 'offline') return { finding: 'offline', basis: [] };
 
-      const opened = await Promise.allSettled(scope.documents.map(readSource));
-      const available = scope.documents.filter((_, index) => opened[index].status === 'fulfilled');
-      if (available.length) onRead(available);
-      if (available.length !== 2) {
-        const reason = available.includes(sources.private)
-          ? 'Для вывода не хватает действующего дополнения.'
-          : 'Для вывода не хватает основного договора.';
-        return { finding: 'insufficient', reason, basis: available };
-      }
+      const documents = await openContractDocuments(scope, onRead);
+      if (documents.length !== 2) return missingContract(documents);
 
       const edition = editions[scope.editionRef];
-      if (!opened[0].value.includes(scope.contractRef) || !opened[1].value.includes(edition.statement)) {
-        return { finding: 'insufficient', reason: 'В комплекте не найдено основание для учебного вывода.', basis: available };
+      if (!documents[0].text.includes(scope.contractRef) || !documents[1].text.includes(edition.statement)) {
+        return { finding: 'insufficient', reason: 'В комплекте не найдено основание для учебного вывода.', basis: documents.map(({ source }) => source) };
       }
       return {
         finding: edition.finding,
@@ -110,8 +121,7 @@ function createContractStub() {
   };
 }
 
-function prepareDraft({ topic, contractRef, consultations }) {
-  // Точку подключения локальной модели можно заменить, оставив этот набор полей.
+function sampleDraft({ topic, contractRef, consultations }) {
   return `Тема: ${topic}\n\nЗдравствуйте!\n\nПо договору № ${contractRef} в мой абонемент включены индивидуальные консультации с тренером (${consultations.count}, по ${consultations.durationMinutes} минут). Прошу предложить даты и время для записи на одну из них.\n\nСпасибо!`;
 }
 
@@ -138,6 +148,7 @@ function summarize(task) {
     documents: task.scope.documents,
     conclusion: task.conclusion,
     pending: task.pending,
+    draftIssue: task.draftIssue,
     consentId: task.consent?.id,
     draft: task.draft,
     trace: task.trace,
@@ -154,6 +165,7 @@ function decline(task) {
   delete task.consent;
   delete task.question;
   delete task.draft;
+  delete task.draftIssue;
   task.conclusion = null;
   task.stage = 'declined';
   task.pending = null;
@@ -164,18 +176,7 @@ function decline(task) {
   return { type: 'declined', route: 'private', role: 'contract', message };
 }
 
-function handoffToAppeal(task) {
-  const { reason, consultations, basis } = task.conclusion;
-  const handoff = { topic: task.topic, contractRef: task.scope.contractRef, consultations, basis };
-  record(task, 'contract', 'handoff', `${reason} Условие выполнено, передан итог проверки.`, { documents: basis });
-  task.draft = { id: randomUUID(), text: prepareDraft(handoff) };
-  task.stage = 'awaiting_confirmation';
-  task.pending = { step: 'confirm_draft', status: 'awaiting_confirmation' };
-  record(task, 'appeal', 'draft', 'Черновик подготовлен по шаблону из переданных полей.', { handler: 'local-template' });
-  return { type: 'draft', role: 'appeal', route: 'private', message: 'Консультации включены. Проверьте черновик обращения.', sources: basis };
-}
-
-function continueTask(task, command) {
+function continueTask(task, command, startDraft) {
   const answer = { type: 'answer', route: 'private', role: 'contract' };
   if (!task) {
     return { ...answer, role: 'router', message: 'Уточните, о каком договоре или дополнении идёт речь и какое обращение нужно подготовить.' };
@@ -195,9 +196,10 @@ function continueTask(task, command) {
 
   const sources = task.conclusion.basis;
   if (command === 'basis') return { ...answer, message: task.conclusion.reason, sources };
+  if (task.draftIssue) return { ...answer, role: 'appeal', message: task.draftIssue, sources };
   if (!task.draft) {
     task.intent = 'draft';
-    return handoffToAppeal(task);
+    return startDraft(task);
   }
   const message = task.stage === 'confirmed'
     ? 'Черновик уже подтверждён и сохранён в поручении.'
@@ -207,6 +209,79 @@ function continueTask(task, command) {
 
 export function createWorkflow(config) {
   const specialist = createContractStub();
+  const local = config.private ? { name: config.private.model, provider: 'Ollama' } : null;
+  const models = {
+    router: { name: config.router.model, provider: 'Ollama' },
+    public: { name: config.public.model, provider: new URL(config.public.url).hostname === 'api.vsellm.ru' ? 'VseLLM' : 'Внешний API' },
+    contract: local,
+    appeal: local,
+  };
+
+  async function modelCall(session, role, request) {
+    session.activity = { role, ...models[role] };
+    try {
+      return await request();
+    } finally {
+      session.activity = null;
+    }
+  }
+
+  function modelTrace(role, documents) {
+    return { handler: models[role].name, provider: models[role].provider, documents };
+  }
+
+  async function runSpecialist(session, task) {
+    const onRead = documents => record(task, 'contract', 'read', 'Прочитаны согласованные локальные документы.', { documents });
+    if (!local || task.scope.scenario !== 'normal') {
+      record(task, 'contract', 'check', 'Запрошен результат закрытого обработчика.', { handler: 'local-stub' });
+      return specialist.check(task.scope, onRead);
+    }
+
+    const documents = await openContractDocuments(task.scope, onRead);
+    if (documents.length !== 2) return missingContract(documents);
+    const basis = documents.map(({ source }) => source);
+    record(task, 'contract', 'check', 'Согласованный комплект передан специалисту.', modelTrace('contract', basis));
+    try {
+      return await modelCall(session, 'contract', () => checkContract(config.private, {
+        question: task.question, contractRef: task.scope.contractRef, documents,
+      }));
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      if (error.kind === 'invalid' || error.kind === 'empty') {
+        return { finding: 'insufficient', reason: 'Qwen вернула ответ без проверяемого вывода.', basis };
+      }
+      return { finding: error.kind === 'timeout' ? 'timeout' : 'offline', basis: [] };
+    }
+  }
+
+  async function handoffToAppeal(session, task) {
+    const { reason, consultations, basis } = task.conclusion;
+    const handoff = { topic: task.topic, contractRef: task.scope.contractRef, consultations };
+    record(task, 'contract', 'handoff', `${reason} Условие выполнено, передан итог проверки.`, { documents: basis });
+    let text;
+    if (local && task.scope.scenario === 'normal') {
+      task.stage = 'drafting';
+      task.pending = { step: 'write_draft', status: 'drafting' };
+      record(task, 'appeal', 'draft', 'Для черновика переданы только подтверждённые поля.', modelTrace('appeal'));
+      try {
+        text = await modelCall(session, 'appeal', () => writeAppeal(config.private, handoff));
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error;
+        task.stage = 'blocked';
+        task.pending = { step: 'write_draft', status: 'blocked' };
+        task.draftIssue = `${error.message.replace(/\.$/u, '')}. Подготовка черновика приостановлена.`;
+        record(task, 'appeal', 'blocked', task.draftIssue);
+        return { type: 'answer', role: 'appeal', route: 'private', message: task.draftIssue, sources: basis };
+      }
+    } else {
+      text = sampleDraft(handoff);
+      record(task, 'appeal', 'draft', 'Учебный черновик подготовлен по шаблону.', { handler: 'local-template' });
+    }
+    task.draft = { id: randomUUID(), text };
+    task.stage = 'awaiting_confirmation';
+    task.pending = { step: 'confirm_draft', status: 'awaiting_confirmation' };
+    return { type: 'draft', role: 'appeal', route: 'private', message: 'Консультации включены. Проверьте черновик обращения.', sources: basis };
+  }
 
   function stop(task, outcome) {
     const blocked = blockedFindings.has(outcome.finding);
@@ -232,16 +307,16 @@ export function createWorkflow(config) {
       if (command === 'decline' || (command === 'no' && previous.consent)) return decline(previous);
     }
     if ((command === 'basis' || command === 'draft') && (!previous || scenario === previous.scope.scenario)) {
-      return continueTask(previous, command);
+      return continueTask(previous, command, task => handoffToAppeal(session, task));
     }
-    const route = previous ? 'private' : await chooseRoute(config.router, message);
+    const route = previous ? 'private' : await modelCall(session, 'router', () => chooseRoute(config.router, message));
     if (route === 'public') {
-      const answer = await publicAnswer(config.public, message);
+      const answer = await modelCall(session, 'public', () => publicAnswer(config.public, message));
       return {
         type: 'answer', role: 'public', route, message: answer.content, source: answer.source,
         trace: [
-          event('router', 'route', 'Выбран общий консультант.', { handler: config.router.model }),
-          event('public', 'answer', 'Обработан открытый вопрос.', { handler: config.public.model, documents: [answer.source] }),
+          event('router', 'route', 'Выбран общий консультант.', modelTrace('router')),
+          event('public', 'answer', 'Обработан открытый вопрос.', modelTrace('public', [answer.source])),
         ],
       };
     }
@@ -258,7 +333,7 @@ export function createWorkflow(config) {
       record(task, 'client', 'revision', 'Клиент уточнил условия. Прежний вывод и подтверждение аннулированы.');
       record(task, 'router', 'continuation', 'Сохранено закрытое поручение. Требуется новая проверка.');
     } else {
-      record(task, 'router', 'route', 'Выбран специалист по договору.', { handler: config.router.model });
+      record(task, 'router', 'route', 'Выбран специалист по договору.', modelTrace('router'));
     }
     record(task, 'contract', 'selection', 'Специалист определил комплект по реквизитам поручения.', { documents: task.scope.documents });
     if (!task.scope.documents.length) {
@@ -284,14 +359,11 @@ export function createWorkflow(config) {
 
     task.stage = 'checking';
     task.pending = { step: 'contract_check', status: 'checking' };
-    record(task, 'contract', 'check', 'Запрошен результат закрытого обработчика.', { handler: 'local-stub' });
-    const outcome = await specialist.check(task, documents => {
-      record(task, 'contract', 'read', 'Прочитаны согласованные локальные документы.', { documents });
-    });
+    const outcome = await runSpecialist(session, task);
     delete task.question;
     task.conclusion = outcome;
     if (outcome.finding !== 'included') return stop(task, outcome);
-    if (task.intent === 'draft') return handoffToAppeal(task);
+    if (task.intent === 'draft') return handoffToAppeal(session, task);
     task.stage = 'checked';
     task.pending = null;
     record(task, 'contract', 'finding', outcome.reason, { documents: outcome.basis });
@@ -309,5 +381,5 @@ export function createWorkflow(config) {
     return { type: 'confirmed', role: 'appeal', route: 'private', message: 'Черновик подтверждён и сохранён в поручении. Отправка не выполнялась.' };
   }
 
-  return { ask, decide, confirm, snapshot: session => summarize(session.task), get stubCalls() { return specialist.calls; } };
+  return { ask, decide, confirm, models, snapshot: session => summarize(session.task), get stubCalls() { return specialist.calls; } };
 }

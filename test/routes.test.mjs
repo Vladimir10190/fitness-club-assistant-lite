@@ -10,14 +10,20 @@ async function listen(server, t) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-async function setup(t, routeReply, { publicToken = 'test-token', demo = true } = {}) {
+async function setup(t, routeReply, { publicToken = 'test-token', demo = true, privateReply } = {}) {
   const requests = [];
   const provider = await listen(createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
     requests.push({ path: request.url, body, authorization: request.headers.authorization });
-    const content = request.url === '/router' ? routeReply : 'В клубе есть групповые занятия.';
+    const content = request.url === '/router' ? routeReply
+      : request.url === '/qwen' ? await privateReply(body)
+      : 'В клубе есть групповые занятия.';
+    if (typeof content === 'number') {
+      response.writeHead(content).end();
+      return;
+    }
     response.writeHead(200, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({ choices: [{ message: { content } }] }));
   }), t);
@@ -26,6 +32,8 @@ async function setup(t, routeReply, { publicToken = 'test-token', demo = true } 
     OPENAI_BASE_URL: `${provider}/v1/`,
     OPENAI_API_KEY: publicToken,
     CONTRACT_DEMO_ENABLED: String(demo),
+    PRIVATE_API_ENABLED: String(Boolean(privateReply)),
+    PRIVATE_API_URL: `${provider}/qwen`,
   })), t);
 
   function newClient() {
@@ -350,4 +358,98 @@ test('недоступность Qwen блокирует черновик и н�
   assert.equal(again.body.stubCalls, 1);
   assert.deepEqual(handlerSequence(again.body.task), ['router:gemma3:4b', 'contract:local-stub']);
   assert.deepEqual(app.requests.map(request => request.path), ['/router']);
+});
+
+const positiveQwenReply = JSON.stringify({
+  finding: 'included', quote: 'В абонемент включены две индивидуальные консультации с тренером по 45 минут.', count: 2, durationMinutes: 45,
+});
+const qwenDraft = JSON.stringify({ text: 'По договору ФК-24017 у меня 2 консультации по 45 минут. Прошу предложить время записи.' });
+const schemaName = body => body.response_format?.json_schema.name;
+
+test('две закрытые роли вызывают локальную модель после согласия и показывают текущий вызов', { timeout: 10000 }, async t => {
+  const { resolve: arrive, promise: arrived } = Promise.withResolvers();
+  const { resolve: finish, promise: release } = Promise.withResolvers();
+  const app = await setup(t, '{"route":"PRIVATE"}', { privateReply: async body => {
+    if (schemaName(body) === 'appeal_draft') return qwenDraft;
+    arrive();
+    await release;
+    return positiveQwenReply;
+  } });
+  const first = await app.post('/api/chat', { question: requestDraft });
+  assert.equal(first.body.models.contract.name, 'qwen3:4b');
+  assert.equal(first.body.models.appeal.name, 'qwen3:4b');
+  assert.deepEqual(app.requests.map(request => request.path), ['/router']);
+  const pending = allowed(app, first);
+  try {
+    await arrived;
+    const current = await (await app.get('/api/status')).json();
+    assert.deepEqual(current.activity, { role: 'contract', name: 'qwen3:4b', provider: 'Ollama' });
+  } finally {
+    finish();
+  }
+  const result = await pending;
+  assert.equal(result.body.type, 'draft');
+  assert.equal(result.body.task.conclusion.basis[0].file, 'addendum-included.md');
+  assert.equal(result.body.stubCalls, 0);
+  assert.equal(result.body.activity, null);
+  assert.deepEqual(handlerSequence(result.body.task), ['router:gemma3:4b', 'contract:qwen3:4b', 'appeal:qwen3:4b']);
+  assert.deepEqual(app.requests.map(request => request.path), ['/router', '/qwen', '/qwen']);
+  const [, contract, appeal] = app.requests;
+  assert.equal(contract.body.model, 'qwen3:4b');
+  assert.equal(appeal.body.model, 'qwen3:4b');
+  const documents = JSON.parse(contract.body.messages[1].content).documents;
+  assert.deepEqual(documents.map(source => source.file), ['private-contract.md', 'addendum-included.md']);
+  assert.match(documents[0].text, /Марина Лескова/);
+  assert.deepEqual(JSON.parse(appeal.body.messages[1].content), {
+    topic: 'Запись на индивидуальную консультацию', contractRef: 'ФК-24017', consultations: { count: 2, durationMinutes: 45 },
+  });
+  assert.equal((await app.post('/api/draft', { draftId: result.body.task.draft.id })).body.type, 'confirmed');
+  assert.equal(app.requests.length, 3);
+});
+
+test('локальная Qwen проверяет действующее ДП-2 без вызова помощника', async t => {
+  const app = await setup(t, '{"route":"PRIVATE"}', { privateReply: () => JSON.stringify({
+    finding: 'excluded', quote: 'Индивидуальные консультации с тренером не включены в абонемент и оплачиваются отдельно.',
+    count: 0, durationMinutes: 0,
+  }) });
+  const first = await app.post('/api/chat', { question: `${requestDraft} Действует ДП-2.` });
+  const result = await allowed(app, first);
+  assert.equal(result.body.task.conclusion.finding, 'excluded');
+  assert.equal(result.body.task.draft, undefined);
+  assert.deepEqual(app.requests.map(request => request.path), ['/router', '/qwen']);
+});
+
+for (const evidence of [
+  { name: 'выдуманная цитата', quote: 'В абонемент включено десять консультаций по 90 минут.', count: 10, durationMinutes: 90 },
+  { name: 'неполная цитата', quote: 'включены две индивидуальные консультации с тренером по 45 минут.', count: 2, durationMinutes: 45 },
+]) {
+  test(`${evidence.name} от Qwen останавливает передачу помощнику`, async t => {
+    const { quote, count, durationMinutes } = evidence;
+    const app = await setup(t, '{"route":"PRIVATE"}', { privateReply: () => JSON.stringify({ finding: 'included', quote, count, durationMinutes }) });
+    const first = await app.post('/api/chat', { question: requestDraft });
+    const result = await allowed(app, first);
+    assert.equal(result.body.task.conclusion.finding, 'insufficient');
+    assert.equal(result.body.task.draft, undefined);
+    assert.deepEqual(app.requests.map(request => request.path), ['/router', '/qwen']);
+  });
+}
+
+for (const unavailableRole of ['contract', 'appeal']) {
+  test(`ошибка локальной Qwen на шаге ${unavailableRole} сохраняет поручение без внешнего повтора`, async t => {
+    const app = await setup(t, '{"route":"PRIVATE"}', { privateReply: body =>
+      unavailableRole === 'contract' || schemaName(body) === 'appeal_draft' ? 503 : positiveQwenReply,
+    });
+    const first = await app.post('/api/chat', { question: requestDraft });
+    const result = await allowed(app, first);
+    assert.equal(result.body.task.stage, 'blocked');
+    assert.equal(result.body.task.draft, undefined);
+    assert.equal(result.body.task.conclusion.finding, unavailableRole === 'contract' ? 'offline' : 'included');
+    const repeat = await app.post('/api/chat', { question: 'Тогда составь запрос' });
+    assert.equal(repeat.body.task.stage, 'blocked');
+    assert.deepEqual(app.requests.map(request => request.path), unavailableRole === 'contract' ? ['/router', '/qwen'] : ['/router', '/qwen', '/qwen']);
+  });
+}
+
+test('адрес обработки договора ограничен локальной машиной', () => {
+  assert.throws(() => readConfig({ PRIVATE_API_URL: 'https://api.vsellm.ru/v1/chat/completions' }), /локальный адрес/);
 });
