@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f1f4ef">
+  <title>Фитнес-ассистент · Пульс</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="workspace">
+    <header class="masthead">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i></span>
+        <div>
+          <h1>Фитнес-ассистент</h1>
+          <p>Фитнес-клуб «Пульс»</p>
+        </div>
+      </div>
+      <div class="counter" aria-live="polite">
+        <span>Вызовы заглушки</span>
+        <strong id="stub-calls">…</strong>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="chat" aria-labelledby="chat-heading">
+        <header class="chat-heading">
+          <h2 id="chat-heading">Чат</h2>
+          <span id="activity" role="status" hidden></span>
+        </header>
+
+        <div class="history" id="history" tabindex="0" aria-label="История чата">
+          <div class="message message-assistant" id="welcome">
+            <p class="message-label">Фитнес-ассистент</p>
+            <div class="bubble">Спросите об абонементе «Актив» или условиях личного договора.</div>
+          </div>
+          <div class="examples" id="examples" aria-label="Примеры вопросов">
+            <button type="button" class="example">Какие занятия входят в абонемент?</button>
+            <button type="button" class="example">Что входит в мой личный договор?</button>
+          </div>
+          <div id="messages" role="log" aria-live="polite"></div>
+        </div>
+
+        <form id="chat-form" class="composer">
+          <label for="question" class="sr-only">Ваш вопрос</label>
+          <textarea id="question" name="question" rows="1" maxlength="1000" placeholder="Введите вопрос…" required></textarea>
+          <button id="send" class="primary" type="submit">Отправить <span aria-hidden="true">↑</span></button>
+        </form>
+      </section>
+
+      <aside class="routes" aria-labelledby="routes-heading">
+        <h2 id="routes-heading">Маршруты ответа</h2>
+        <article class="route">
+          <div class="route-tag"><span aria-hidden="true"></span>Открытый источник</div>
+          <h3>Общий консультант</h3>
+          <p>Общие условия абонемента</p>
+          <div class="route-model">Внешняя модель через API</div>
+        </article>
+        <article class="route route-private">
+          <div class="route-tag"><span aria-hidden="true"></span>Закрытый источник</div>
+          <h3>Помощник по личным условиям</h3>
+          <p>Личный договор</p>
+          <div class="route-model">Локальная заглушка · по согласию</div>
+        </article>
+      </aside>
+    </main>
+  </div>
+
+  <template id="consent-template">
+    <section class="consent" aria-label="Согласие на обработку личного договора">
+      <p class="message-label">Помощник по личным условиям</p>
+      <h3>Разрешить обработку договора?</h3>
+      <p class="consent-detail">Для этого вопроса нужен закрытый источник.</p>
+      <div class="source"><strong></strong><code></code></div>
+      <p class="consent-detail">При согласии документ передаётся локальной заглушке.</p>
+      <div class="actions">
+        <button type="button" class="primary" data-accept="true">Разрешить</button>
+        <button type="button" class="secondary" data-accept="false">Отказаться</button>
+      </div>
+    </section>
+  </template>
+</body>
+</html>
