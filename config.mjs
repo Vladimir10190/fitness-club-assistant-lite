@@ -2,10 +2,19 @@ export const sources = {
   public: {
     title: 'Общие условия абонемента',
     file: 'public-terms.md',
+    href: '/sources/public-terms.md',
   },
   private: {
     title: 'Личный договор',
     file: 'private-contract.md',
+  },
+  included: {
+    title: 'Дополнение ДП-1',
+    file: 'addendum-included.md',
+  },
+  excluded: {
+    title: 'Дополнение ДП-2',
+    file: 'addendum-excluded.md',
   },
 };
 
@@ -64,6 +73,7 @@ export function readConfig(env = process.env) {
   };
   return {
     port: positiveInteger(env.PORT ?? 3000, 'PORT', 65535),
+    contractDemo: env.CONTRACT_DEMO_ENABLED === 'true',
     router: apiConfig(env, 'ROUTER_API', {
       url: 'http://127.0.0.1:11434/v1/chat/completions',
       model: 'gemma3:4b',

@@ -31,16 +31,30 @@
           <span id="activity" role="status" hidden></span>
         </header>
 
+        <div class="demo" id="demo" hidden>
+          <label for="scenario">Учебная проверка</label>
+          <select id="scenario" aria-describedby="demo-hint">
+            <option value="normal">Обычный режим</option>
+            <option value="included">Консультации включены</option>
+            <option value="excluded">Консультации не включены</option>
+            <option value="missing">Отсутствует дополнение</option>
+            <option value="timeout">Закрытый обработчик не ответил</option>
+            <option value="offline">Сервер Qwen недоступен</option>
+          </select>
+          <p id="demo-hint">Применяется к следующему вопросу или уточнению.</p>
+        </div>
+
         <div class="history" id="history" tabindex="0" aria-label="История чата">
           <div class="message message-assistant" id="welcome">
             <p class="message-label">Фитнес-ассистент</p>
-            <div class="bubble">Спросите об абонементе «Актив» или условиях личного договора.</div>
+            <div class="bubble">Спросите об абонементе «Актив» или поручите подготовить обращение по личному договору.</div>
           </div>
           <div class="examples" id="examples" aria-label="Примеры вопросов">
             <button type="button" class="example">Какие занятия входят в абонемент?</button>
-            <button type="button" class="example">Что входит в мой личный договор?</button>
+            <button type="button" class="example">Если в моём договоре есть консультации, подготовь обращение.</button>
           </div>
           <div id="messages" role="log" aria-live="polite"></div>
+          <section class="task" id="task" aria-label="Текущее поручение" hidden></section>
         </div>
 
         <form id="chat-form" class="composer">
@@ -51,7 +65,7 @@
       </section>
 
       <aside class="routes" aria-labelledby="routes-heading">
-        <h2 id="routes-heading">Маршруты ответа</h2>
+        <h2 id="routes-heading">Исполнители</h2>
         <article class="route">
           <div class="route-tag"><span aria-hidden="true"></span>Открытый источник</div>
           <h3>Общий консультант</h3>
@@ -60,26 +74,19 @@
         </article>
         <article class="route route-private">
           <div class="route-tag"><span aria-hidden="true"></span>Закрытый источник</div>
-          <h3>Помощник по личным условиям</h3>
-          <p>Личный договор</p>
-          <div class="route-model">Локальная заглушка · по согласию</div>
+          <h3>Специалист по договору</h3>
+          <p>Выбирает договор и дополнение. Проверяет условия по согласию.</p>
+          <div class="route-model">Локальная заглушка</div>
+        </article>
+        <article class="route">
+          <div class="route-tag"><span aria-hidden="true"></span>По итогу проверки</div>
+          <h3>Помощник по обращению</h3>
+          <p>Готовит черновик, если консультации включены.</p>
+          <div class="route-model">Локальный шаблон</div>
         </article>
       </aside>
     </main>
   </div>
 
-  <template id="consent-template">
-    <section class="consent" aria-label="Согласие на обработку личного договора">
-      <p class="message-label">Помощник по личным условиям</p>
-      <h3>Разрешить обработку договора?</h3>
-      <p class="consent-detail">Для этого вопроса нужен закрытый источник.</p>
-      <div class="source"><strong></strong><code></code></div>
-      <p class="consent-detail">При согласии документ передаётся локальной заглушке.</p>
-      <div class="actions">
-        <button type="button" class="primary" data-accept="true">Разрешить</button>
-        <button type="button" class="secondary" data-accept="false">Отказаться</button>
-      </div>
-    </section>
-  </template>
 </body>
 </html>

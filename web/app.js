@@ -6,17 +6,147 @@ const history = document.querySelector('#history');
 const messages = document.querySelector('#messages');
 const counter = document.querySelector('#stub-calls');
 const activity = document.querySelector('#activity');
-const consentTemplate = document.querySelector('#consent-template');
+const panel = document.querySelector('#task');
+const demo = document.querySelector('#demo');
+const scenario = document.querySelector('#scenario');
 
 const roles = {
+  router: 'Маршрутизатор',
   public: 'Общий консультант',
-  private: 'Помощник по личным условиям',
+  contract: 'Специалист по договору',
+  appeal: 'Помощник по обращению',
+  client: 'Клиент',
 };
-let busy = false;
-let waitingForConsent = false;
+const stages = {
+  awaiting_consent: 'Ожидает согласия',
+  consent_expired: 'Согласие нужно запросить повторно',
+  checking: 'Проверяется договор',
+  checked: 'Вывод проверен',
+  awaiting_confirmation: 'Ожидает подтверждения',
+  blocked: 'Приостановлено',
+  closed: 'Проверка завершена',
+  declined: 'Обработка отменена',
+  confirmed: 'Черновик подтверждён',
+};
+const findings = {
+  included: 'Консультации включены',
+  excluded: 'Консультации не включены',
+  insufficient: 'Документов недостаточно',
+  timeout: 'Закрытый обработчик не ответил',
+  offline: 'Сервер Qwen недоступен',
+  unavailable: 'Выбран локальный маршрут. Здесь будет ответ Qwen после подключения',
+};
 
-function updateCounter(result) {
+let busy = false;
+let task = null;
+let statusTimer;
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function citations(container, sources) {
+  for (const source of sources) {
+    const line = element('p', 'Источник · ', 'message-source');
+    const title = source.section ? `${source.title}, «${source.section}»` : source.title;
+    if (source.href) {
+      const link = element('a', title);
+      link.href = source.href;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      line.append(link);
+    } else {
+      line.append(title);
+    }
+    container.append(line);
+  }
+}
+
+function traceDetails(trace) {
+  const details = element('details', '', 'trace');
+  const list = element('ol');
+  for (const step of trace) {
+    const prefix = step.revision ? `Версия ${step.revision} · ` : '';
+    const entry = element('li');
+    entry.append(element('strong', `${prefix}${roles[step.role]}`), element('p', step.detail));
+    if (step.handler) entry.append(element('code', step.handler));
+    if (step.documents?.length) entry.append(element('p', step.documents.map(source => source.title).join(', '), 'message-source'));
+    list.append(entry);
+  }
+  details.append(element('summary', 'Журнал этапов'), list);
+  return details;
+}
+
+function renderMessage(label, text, kind, sources = [], trace = []) {
+  const entry = element('div', '', `message message-${kind}`);
+  entry.append(element('p', label, 'message-label'), element('div', text, 'bubble'));
+  citations(entry, sources);
+  if (trace.length) entry.append(traceDetails(trace));
+  messages.append(entry);
+}
+
+function action(label, name, primary = false) {
+  const button = element('button', label, primary ? 'primary' : 'secondary');
+  button.type = 'button';
+  button.dataset.action = name;
+  return button;
+}
+
+function renderTask(next) {
+  const traceWasOpen = panel.querySelector('details')?.open;
+  panel.replaceChildren();
+  panel.hidden = !next;
+  if (!next) return;
+  examples.hidden = true;
+  const heading = element('div', '', 'task-heading');
+  heading.append(element('h3', next.topic), element('span', `${stages[next.stage]} · версия ${next.revision}`));
+  panel.append(heading, element('p', `Условие · ${next.condition}`, 'task-condition'));
+
+  const controls = element('div', '', 'actions');
+  if (next.consentId) {
+    const consent = element('section', '', 'consent');
+    consent.append(element('h4', 'Разрешить обработку этих документов?'));
+    for (const source of next.documents) {
+      const item = element('div', '', 'source');
+      item.append(element('strong', source.title), element('code', source.file));
+      consent.append(item);
+    }
+    consent.append(element('p', 'Обработка выполняется локально. Для черновика используются подтверждённые поля проверки.', 'consent-detail'));
+    controls.append(action('Разрешить', 'allow', true), action('Отказаться', 'decline'));
+    panel.append(consent);
+  }
+  if (next.conclusion) {
+    const conclusion = element('div', '', 'task-result');
+    if (next.scenario !== 'normal') conclusion.append(element('p', 'Результат учебной заглушки', 'message-source'));
+    conclusion.append(element('strong', findings[next.conclusion.finding]));
+    if (next.conclusion.reason) conclusion.append(element('p', next.conclusion.reason));
+    citations(conclusion, next.conclusion.basis);
+    panel.append(conclusion);
+  }
+  if (next.draft) {
+    panel.append(element('h4', 'Черновик обращения', 'draft-heading'), element('div', next.draft.text, 'draft-text'));
+    if (next.stage === 'awaiting_confirmation') controls.append(action('Подтвердить черновик', 'confirm', true));
+    if (next.stage === 'confirmed') panel.append(element('p', 'Черновик подтверждён. Отправка не выполнялась.', 'task-hint'));
+  }
+  controls.append(action('Новый вопрос', 'reset'));
+  panel.append(controls, element('p', 'Следующее сообщение уточнит это поручение.', 'task-hint'));
+  const trace = traceDetails(next.trace);
+  trace.open = Boolean(traceWasOpen);
+  panel.append(trace);
+}
+
+function updateState(result, restore = false) {
   if (Number.isInteger(result.stubCalls)) counter.textContent = result.stubCalls;
+  if (typeof result.contractDemo === 'boolean') demo.hidden = !result.contractDemo;
+  task = result.task ?? null;
+  if (restore || result.type === 'consent') scenario.value = task?.scenario ?? 'normal';
+  renderTask(task);
+  syncControls();
+  clearTimeout(statusTimer);
+  if (task?.stage === 'checking') statusTimer = setTimeout(loadStatus, 1200);
 }
 
 async function api(path, body) {
@@ -27,115 +157,106 @@ async function api(path, body) {
   };
   const response = await fetch(`/api/${path}`, options);
   const result = await response.json();
-  updateCounter(result);
   if (!response.ok) {
     const error = new Error(result.message);
     error.status = response.status;
+    error.result = result;
     throw error;
   }
   return result;
 }
 
-function scrollToLatest() {
-  history.scrollTop = history.scrollHeight;
-}
-
-function renderMessage(label, text, kind, source) {
-  const entry = document.createElement('div');
-  entry.className = `message message-${kind}`;
-  const heading = document.createElement('p');
-  heading.className = 'message-label';
-  heading.textContent = label;
-  const bubble = document.createElement('div');
-  bubble.className = 'bubble';
-  bubble.textContent = text;
-  entry.append(heading, bubble);
-  if (source) {
-    const citation = document.createElement('p');
-    citation.className = 'message-source';
-    citation.textContent = `Источник · ${source.title}`;
-    entry.append(citation);
-  }
-  messages.append(entry);
-  scrollToLatest();
-}
-
-function renderFailure(error) {
-  renderMessage('Система', error.status ? error.message : 'Нет связи с приложением. Попробуйте снова.', 'system');
-}
-
-function syncComposer() {
-  question.disabled = busy || waitingForConsent;
-  send.disabled = busy || waitingForConsent;
+function syncControls() {
+  const locked = busy || task?.stage === 'checking';
+  question.disabled = locked;
+  send.disabled = locked;
+  scenario.disabled = locked;
+  question.placeholder = task ? 'Уточните условия поручения…' : 'Введите вопрос…';
+  for (const button of panel.querySelectorAll('button')) button.disabled = locked;
+  for (const button of examples.querySelectorAll('button')) button.disabled = locked;
 }
 
 function setActivity(text = '') {
   busy = Boolean(text);
   activity.textContent = text;
   activity.hidden = !busy;
-  syncComposer();
+  syncControls();
 }
 
-function showConsent(result) {
-  waitingForConsent = true;
-  const card = consentTemplate.content.firstElementChild.cloneNode(true);
-  card.querySelector('.source strong').textContent = result.source.title;
-  card.querySelector('.source code').textContent = result.source.file;
-  const actions = [...card.querySelectorAll('button')];
-  for (const button of actions) {
-    button.addEventListener('click', async () => {
-      const accepted = button.dataset.accept === 'true';
-      for (const action of actions) action.disabled = true;
-      setActivity(accepted ? 'Открываю личный договор…' : 'Отменяю обработку…');
-      try {
-        const outcome = await api('consent', { consentId: result.consentId, accepted });
-        card.remove();
-        waitingForConsent = false;
-        renderMessage(roles.private, outcome.message, 'assistant', outcome.source);
-      } catch (error) {
-        if (error.status) {
-          card.remove();
-          waitingForConsent = false;
-        } else {
-          for (const action of actions) action.disabled = false;
-        }
-        renderFailure(error);
-      } finally {
-        setActivity();
-        if (!waitingForConsent) question.focus();
-      }
-    });
-  }
-  messages.append(card);
-  actions[0].focus({ preventScroll: true });
+function scrollToLatest() {
+  history.scrollTop = panel.hidden ? history.scrollHeight : panel.offsetTop - history.offsetTop;
+}
+
+function showError(error) {
+  if (error.result) updateState(error.result);
+  renderMessage('Система', error.status ? error.message : 'Нет связи с приложением. Попробуйте снова.', 'system');
   scrollToLatest();
 }
 
-form.addEventListener('submit', async (event) => {
+function showResult(result) {
+  updateState(result);
+  if (result.message) {
+    const sources = result.sources ?? (result.source ? [result.source] : []);
+    renderMessage(roles[result.role], result.message, 'assistant', sources, result.trace);
+  }
+  if (result.type === 'reset') {
+    messages.replaceChildren();
+    examples.hidden = false;
+    scenario.value = 'normal';
+  }
+  scrollToLatest();
+}
+
+async function loadStatus() {
+  try {
+    updateState(await api('status'), true);
+  } catch (error) {
+    if (counter.textContent === '…') counter.textContent = '—';
+    showError(error);
+  }
+}
+
+form.addEventListener('submit', async event => {
   event.preventDefault();
-  if (busy || waitingForConsent || !question.value.trim()) return;
   const text = question.value.trim();
+  if (question.disabled || !text) return;
   question.value = '';
   examples.hidden = true;
   renderMessage('Вы', text, 'user');
-  setActivity('Подбираю маршрут…');
+  setActivity(task ? 'Уточняю поручение…' : 'Подбираю исполнителя…');
   try {
-    const result = await api('chat', { question: text });
-    if (result.type === 'consent') {
-      showConsent(result);
-    } else {
-      renderMessage(roles[result.route], result.message, 'assistant', result.source);
-    }
+    showResult(await api('chat', { question: text, scenario: scenario.value }));
   } catch (error) {
     question.value = text;
-    renderFailure(error);
+    showError(error);
   } finally {
     setActivity();
-    if (!waitingForConsent) question.focus();
+    question.focus({ preventScroll: true });
   }
 });
 
-question.addEventListener('keydown', (event) => {
+panel.addEventListener('click', async event => {
+  const name = event.target.closest('button')?.dataset.action;
+  if (!name || busy || !task) return;
+  const operations = {
+    allow: ['consent', { consentId: task.consentId, accepted: true }, 'Проверяю договор…'],
+    decline: ['consent', { consentId: task.consentId, accepted: false }, 'Отменяю обработку…'],
+    confirm: ['draft', { draftId: task.draft?.id }, 'Подтверждаю черновик…'],
+    reset: ['reset', {}, 'Завершаю поручение…'],
+  };
+  const [path, body, activityText] = operations[name];
+  setActivity(activityText);
+  try {
+    showResult(await api(path, body));
+  } catch (error) {
+    showError(error);
+  } finally {
+    setActivity();
+    question.focus({ preventScroll: true });
+  }
+});
+
+question.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
   event.preventDefault();
   form.requestSubmit();
@@ -148,6 +269,5 @@ for (const example of examples.querySelectorAll('button')) {
   });
 }
 
-api('status').catch(() => {
-  if (counter.textContent === '…') counter.textContent = '—';
-});
+setActivity('Открываю чат…');
+loadStatus().finally(() => setActivity());
