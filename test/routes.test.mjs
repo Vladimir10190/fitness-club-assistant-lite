@@ -58,7 +58,7 @@ test('общий вопрос передаёт внешней модели то�
   assert.match(JSON.stringify(external.body), /3 500/);
   assert.doesNotMatch(JSON.stringify(external.body), /ФК-24017|Лескова|две консультации/);
   assert.equal(external.authorization, 'Bearer test-token');
-  assert.equal(external.body.model, 'qwen/qwen3.7-flash');
+  assert.equal(external.body.model, 'openai/gpt-5-nano');
 });
 
 test('согласие одноразовое, отказ и повторные запросы не вызывают заглушку', async t => {

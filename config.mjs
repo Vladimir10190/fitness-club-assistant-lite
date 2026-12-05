@@ -66,15 +66,15 @@ export function readConfig(env = process.env) {
     port: positiveInteger(env.PORT ?? 3000, 'PORT', 65535),
     router: apiConfig(env, 'ROUTER_API', {
       url: 'http://127.0.0.1:11434/v1/chat/completions',
-      model: 'qwen3:4b',
+      model: 'gemma3:4b',
       timeout: 120000,
-      options: { temperature: 0, reasoning_effort: 'none', max_tokens: 64, response_format: routeFormat },
+      options: { temperature: 0, max_tokens: 64, response_format: routeFormat },
     }),
     public: apiConfig(publicEnv, 'PUBLIC_API', {
       url: 'https://api.vsellm.ru/v1/chat/completions',
-      model: 'qwen/qwen3.7-flash',
+      model: 'openai/gpt-5-nano',
       timeout: 60000,
-      options: { max_tokens: 600 },
+      options: { max_completion_tokens: 600, reasoning_effort: 'minimal' },
     }),
   };
 }
